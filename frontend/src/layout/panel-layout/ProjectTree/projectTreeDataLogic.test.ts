@@ -2,6 +2,7 @@ import { expectLogic } from 'kea-test-utils'
 import posthog from 'posthog-js'
 
 import api from 'lib/api'
+import { PromiseTimeoutError } from 'lib/utils/async'
 import { eventUsageLogic } from 'lib/utils/eventUsageLogic'
 
 import { initKeaTests } from '~/test/init'
@@ -110,6 +111,33 @@ describe('projectTreeDataLogic', () => {
         expect(capture.mock.calls.find((call) => call[0] === 'dashboard moved to folder')).toBeUndefined()
 
         eventUsage.unmount()
+    })
+
+    it('swallows a shortcuts fetch timeout so the guard does not spawn an error-tracking issue', async () => {
+        // The timeout guard is working as intended, so a timed-out fetch must settle the loader
+        // (flip shortcutDataHasLoaded via loadShortcutsSuccess) without reaching kea-loaders'
+        // global onFailure, which would capture the exception.
+        const capture = jest.spyOn(posthog, 'captureException').mockReturnValue(undefined as any)
+        jest.mocked(api.fileSystemShortcuts.list).mockRejectedValueOnce(
+            new PromiseTimeoutError('loadShortcuts timed out')
+        )
+
+        await expectLogic(logic, () => {
+            logic.actions.loadShortcuts()
+        })
+            .toDispatchActions(['loadShortcuts', 'loadShortcutsSuccess'])
+            .toMatchValues({ shortcutData: [], shortcutDataHasLoaded: true })
+
+        expect(capture).not.toHaveBeenCalled()
+    })
+
+    it('still surfaces a non-timeout shortcuts fetch failure', async () => {
+        // Only the timeout is swallowed; other failures keep bubbling to loadShortcutsFailure.
+        jest.mocked(api.fileSystemShortcuts.list).mockRejectedValueOnce(new TypeError('Failed to fetch'))
+
+        await expectLogic(logic, () => {
+            logic.actions.loadShortcuts()
+        }).toDispatchActions(['loadShortcuts', 'loadShortcutsFailure'])
     })
 
     it('deleteSavedItem does not crash when the parent folder is not loaded (lazy store)', () => {
