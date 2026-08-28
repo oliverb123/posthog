@@ -5,7 +5,7 @@ from typing import Any
 import pytest
 from unittest.mock import MagicMock, patch
 
-from products.tasks.backend.exceptions import SandboxExecutionError
+from products.tasks.backend.exceptions import SandboxExecutionError, SandboxNotFoundError
 from products.tasks.backend.logic.services.docker_sandbox import DockerSandbox
 from products.tasks.backend.logic.services.sandbox import (
     ExecutionResult,
@@ -193,6 +193,19 @@ class TestDockerSandboxUnit:
 
         assert sandbox.get_status() == SandboxStatus.SHUTDOWN
         assert not sandbox.is_running()
+
+    @patch("products.tasks.backend.exceptions.capture_exception")
+    @patch("products.tasks.backend.logic.services.docker_sandbox.subprocess.run")
+    def test_get_by_id_missing_container_does_not_capture(self, mock_run, mock_capture):
+        # `docker inspect` exits non-zero for a torn-down container. This is the expected
+        # not-found path, so it must raise SandboxNotFoundError without reporting the
+        # failure to error tracking.
+        mock_run.return_value = MagicMock(stdout="", stderr="No such object: gone", returncode=1)
+
+        with pytest.raises(SandboxNotFoundError):
+            DockerSandbox.get_by_id("gone")
+
+        mock_capture.assert_not_called()
 
     @patch("products.tasks.backend.logic.services.docker_sandbox.subprocess.run")
     def test_execute_returns_result(self, mock_run):
