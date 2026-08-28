@@ -27,6 +27,7 @@ from django.conf import settings
 from django.db import OperationalError
 from django.utils import timezone
 
+import redis.exceptions
 import structlog
 
 from posthog.caching.ai_gateway_redis_cache import AI_GATEWAY_DEDICATED_CACHE_ALIAS
@@ -342,18 +343,25 @@ def project_gateway_credential(credential: Credential, memo: "_RefreshMemo | Non
         return
 
     policy = _policy_for_credential(credential, memo)
-    if isinstance(policy, HyperCacheStoreMissing):
-        gateway_credential_hypercache.delete_cache_entry(cache_hash, kinds=["redis"])
-        return
+    try:
+        if isinstance(policy, HyperCacheStoreMissing):
+            gateway_credential_hypercache.delete_cache_entry(cache_hash, kinds=["redis"])
+            return
 
-    ttl = _ttl_for_credential(credential)
-    if ttl <= 0:  # OAuth token expired since the policy check — clear, don't write a 1s blob
-        gateway_credential_hypercache.delete_cache_entry(cache_hash, kinds=["redis"])
-        return
+        ttl = _ttl_for_credential(credential)
+        if ttl <= 0:  # OAuth token expired since the policy check — clear, don't write a 1s blob
+            gateway_credential_hypercache.delete_cache_entry(cache_hash, kinds=["redis"])
+            return
 
-    # Floor at 1s so a sub-second-but-valid token isn't written with timeout=0,
-    # which Django treats as evict-immediately.
-    gateway_credential_hypercache.set_cache_value_redis_only(cache_hash, policy, ttl=max(1, int(ttl)))
+        # Floor at 1s so a sub-second-but-valid token isn't written with timeout=0,
+        # which Django treats as evict-immediately.
+        gateway_credential_hypercache.set_cache_value_redis_only(cache_hash, policy, ttl=max(1, int(ttl)))
+    except redis.exceptions.ConnectionError as e:
+        # The ai-gateway Redis is an optional projection target — in local dev it defaults
+        # to the sibling gateway's valkey (host port 6381), which is often not running. Skip
+        # the write rather than capturing error-tracking noise; the hourly refresh and the
+        # blob TTL are the backstop, matching the best-effort clears in the signal handlers.
+        logger.warning("gateway_credential projection skipped; ai-gateway Redis unreachable", error=str(e))
 
 
 def clear_gateway_credential(credential_or_hash: Credential | str) -> None:
