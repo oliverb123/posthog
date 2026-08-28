@@ -416,6 +416,20 @@ class TestGatewayCredentialTTL(GatewayCredentialTestMixin):
         self.assertLessEqual(ttl, 2 * 60 * 60)
 
 
+class TestGatewayCredentialRedisUnavailable(GatewayCredentialTestMixin):
+    def test_projection_skips_when_ai_gateway_redis_unreachable(self):
+        # The ai-gateway Redis is optional (in local dev it defaults to a sibling valkey
+        # that may be down). A write ConnectionError must be swallowed, not raised, so it
+        # never becomes error-tracking noise on ordinary Team / membership saves.
+        import redis.exceptions
+
+        key, _ = self._make_secret_key([GATEWAY_SCOPE])
+        with patch.object(
+            hypercache, "set_cache_value_redis_only", side_effect=redis.exceptions.ConnectionError("refused")
+        ):
+            project_gateway_credential(key)  # must not raise
+
+
 class TestGatewayCredentialRefresh(GatewayCredentialTestMixin):
     def test_refresh_projects_eligible_credentials(self):
         # Many keys share the team's one gateway; secret_key, oauth, and ignored all resolve by team.
