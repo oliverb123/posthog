@@ -24,7 +24,7 @@ class ProcessTaskError(ApplicationError):
 class ProcessTaskFatalError(ProcessTaskError):
     """Fatal errors that should not be retried."""
 
-    def __init__(self, message: str, context: dict[str, Any], cause: Exception, **kwargs):
+    def __init__(self, message: str, context: dict[str, Any], cause: Optional[Exception] = None, **kwargs):
         super().__init__(message, context, cause, non_retryable=True, **kwargs)
 
 

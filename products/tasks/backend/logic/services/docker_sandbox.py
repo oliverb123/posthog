@@ -465,24 +465,22 @@ class DockerSandbox(SandboxBase):
         if sandbox_id in DockerSandbox._registry:
             return DockerSandbox._registry[sandbox_id]
 
-        try:
-            result = DockerSandbox._run(
-                ["docker", "inspect", "--format", "{{.Id}}", sandbox_id],
-                check=True,
-            )
-            full_id = result.stdout.strip()
-            config = SandboxConfig(name=f"sandbox-{sandbox_id}")
-            # Recover the published host port so connect_info (which runs in a different
-            # process than create()) can build the connect URL.
-            host_port = DockerSandbox._recover_published_host_port(full_id)
-            return DockerSandbox(container_id=full_id, config=config, host_port=host_port)
-
-        except subprocess.CalledProcessError as e:
+        # `docker inspect` exits non-zero when the container is gone. This is the
+        # expected not-found path, so branch on the return code instead of raising
+        # a CalledProcessError that error tracking would report as a new issue.
+        result = DockerSandbox._run(["docker", "inspect", "--format", "{{.Id}}", sandbox_id])
+        if result.returncode != 0:
             raise SandboxNotFoundError(
                 f"Docker sandbox {sandbox_id} not found",
-                {"sandbox_id": sandbox_id, "error": e.stderr},
-                cause=e,
+                {"sandbox_id": sandbox_id, "error": result.stderr},
             )
+
+        full_id = result.stdout.strip()
+        config = SandboxConfig(name=f"sandbox-{sandbox_id}")
+        # Recover the published host port so connect_info (which runs in a different
+        # process than create()) can build the connect URL.
+        host_port = DockerSandbox._recover_published_host_port(full_id)
+        return DockerSandbox(container_id=full_id, config=config, host_port=host_port)
 
     def get_status(self) -> SandboxStatus:
         try:
