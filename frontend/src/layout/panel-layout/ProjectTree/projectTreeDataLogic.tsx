@@ -10,7 +10,7 @@ import { lemonToast } from 'lib/lemon-ui/LemonToast'
 import { TreeDataItem } from 'lib/lemon-ui/LemonTree/LemonTree'
 import { Spinner } from 'lib/lemon-ui/Spinner'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
-import { withTimeout } from 'lib/utils/async'
+import { PromiseTimeoutError, withTimeout } from 'lib/utils/async'
 import { eventUsageLogic } from 'lib/utils/eventUsageLogic'
 import { getCurrentTeamIdOrNone } from 'lib/utils/getAppContext'
 import { capitalizeFirstLetter, humanList, identifierToHuman, pluralize } from 'lib/utils/strings'
@@ -494,15 +494,24 @@ export const projectTreeDataLogic = kea<projectTreeDataLogicType>([
 
                     // A stalled fetch that never settles would leave `shortcutDataHasLoaded` false
                     // forever and freeze the search page on a loading skeleton. The timeout makes
-                    // the loader settle: on timeout it rejects, firing loadShortcutsFailure (which
-                    // flips shortcutDataHasLoaded), and kea-loaders' global onFailure handler in
-                    // initKea captures the exception so the previously-silent hang is surfaced.
-                    const response = await withTimeout(
-                        (signal) => api.fileSystemShortcuts.list({ signal }),
-                        SHORTCUTS_LOADER_TIMEOUT_MS,
-                        'loadShortcuts timed out'
-                    )
-                    return response.results
+                    // the loader settle so the UI unblocks.
+                    try {
+                        const response = await withTimeout(
+                            (signal) => api.fileSystemShortcuts.list({ signal }),
+                            SHORTCUTS_LOADER_TIMEOUT_MS,
+                            'loadShortcuts timed out'
+                        )
+                        return response.results
+                    } catch (error) {
+                        // The timeout guard is working as intended, so swallow it: return an empty
+                        // list to flip `shortcutDataHasLoaded` via loadShortcutsSuccess without
+                        // reaching kea-loaders' global onFailure, which would spawn an
+                        // error-tracking issue. Re-throw other failures so they still surface.
+                        if (error instanceof PromiseTimeoutError) {
+                            return []
+                        }
+                        throw error
+                    }
                 },
                 addShortcutItem: async ({ item }) => {
                     const shortcutPath = joinPath([splitPath(item.path).pop() ?? 'Unnamed'])
